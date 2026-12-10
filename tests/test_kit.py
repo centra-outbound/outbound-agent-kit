@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from kit import allocator, campaigns, identity, registry, runner  # noqa: E402
+from kit import allocator, campaigns, identity, registry, runner, settings  # noqa: E402
 from kit.db import connect  # noqa: E402
 from kit.gateway import GatewayUnavailable  # noqa: E402
 
@@ -73,6 +73,7 @@ class KitTest(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory()
         self.path = Path(self.folder.name) / "outbound.db"
         self.db = connect(self.path)
+        settings.change(self.db, {"timezone": "UTC"})
         self.gateway = FakeGateway()
 
     def tearDown(self):
@@ -167,29 +168,104 @@ class ImportTests(KitTest):
         registry.import_list(self.db, "l1", "a", [person(1, "a")], now=MONDAY)
         self.db.close()
         self.db = connect(self.path)
+        settings.change(self.db, {"timezone": "UTC"})
         again = registry.import_list(self.db, "l2", "b", [person(1, "b")], now=MONDAY)
         self.assertEqual(again["counts"][registry.EXISTING], 1)
 
 
 class AllocatorTests(unittest.TestCase):
+    def setUp(self):
+        self.values = dict(settings.DEFAULTS, timezone="Europe/Paris")
+        self.window = settings.Window(self.values)
+
+    def slot(self, accounts, booked, not_before, kind="linkedin_message"):
+        return allocator.next_slot(accounts, kind, booked, self.values, self.window, not_before)
+
+    def paris(self, day, hour, minute=0):
+        return datetime(2026, 12, day, hour, minute, tzinfo=self.window.zone)
+
     def test_earliest_account_wins_and_ties_are_deterministic(self):
-        monday = date(2026, 12, 7)
-        self.assertEqual(allocator.earliest_slot(ACCOUNTS, {}, monday), ("acct-a", monday))
-        full_a = {("acct-a", "2026-12-07"): 2}
-        self.assertEqual(allocator.earliest_slot(ACCOUNTS, full_a, monday), ("acct-b", monday))
+        early = self.paris(7, 6)
+        self.assertEqual(self.slot(ACCOUNTS, {}, early), ("acct-a", self.paris(7, 8)))
+        full_a = {("acct-a", "linkedin_message", "2026-12-07"): [2, self.paris(7, 13)]}
+        self.assertEqual(self.slot(ACCOUNTS, full_a, early), ("acct-b", self.paris(7, 8)))
 
     def test_two_accounts_booked_for_two_weeks_lose_to_one_free_sooner(self):
-        monday = date(2026, 12, 7)
-        reserved = {(account, (monday + timedelta(days=d)).isoformat()): 2 for account in ("acct-a", "acct-b") for d in range(14)}
+        booked = {(account, "linkedin_message", f"2026-12-{day:02d}"): [2, self.paris(day, 13)] for account in ("acct-a", "acct-b") for day in range(7, 21)}
         accounts = ACCOUNTS + [{"id": "acct-c", "daily_capacity": 1, "eligible": True}]
-        reserved[("acct-c", "2026-12-07")] = 1
-        self.assertEqual(allocator.earliest_slot(accounts, reserved, monday), ("acct-c", date(2026, 12, 8)))
+        booked[("acct-c", "linkedin_message", "2026-12-07")] = [1, self.paris(7, 8)]
+        self.assertEqual(self.slot(accounts, booked, self.paris(7, 6)), ("acct-c", self.paris(8, 8)))
 
     def test_weekends_are_skipped_and_no_eligible_account_defers(self):
-        saturday = date(2026, 12, 12)
-        self.assertEqual(allocator.earliest_slot(ACCOUNTS, {}, saturday), ("acct-a", date(2026, 12, 14)))
-        self.assertIsNone(allocator.earliest_slot([{"id": "x", "daily_capacity": 5, "eligible": False}], {}, saturday))
-        self.assertIsNone(allocator.earliest_slot([], {}, saturday))
+        saturday = self.paris(12, 10)
+        self.assertEqual(self.slot(ACCOUNTS, {}, saturday), ("acct-a", self.paris(14, 8)))
+        self.assertIsNone(self.slot([{"id": "x", "daily_capacity": 5, "eligible": False}], {}, saturday))
+        self.assertIsNone(self.slot([], {}, saturday))
+
+    def test_default_limits_are_25_messages_25_emails_and_20_invitations_a_day_per_account(self):
+        for kind, limit in (("email", 25), ("linkedin_message", 25), ("linkedin_invitation", 20)):
+            booked, days = {}, []
+            for _ in range(limit + 1):
+                account_id, due = self.slot([{"id": "acct-a", "eligible": True}], booked, self.paris(7, 6), kind=kind)
+                allocator.book(booked, account_id, kind, due, self.window)
+                days.append(due.astimezone(self.window.zone).date().day)
+            self.assertEqual((days.count(7), days.count(8)), (limit, 1), kind)
+
+    def test_each_kind_of_action_has_its_own_count(self):
+        booked = {("acct-a", "linkedin_message", "2026-12-07"): [25, self.paris(7, 17, 36)]}
+        account = [{"id": "acct-a", "eligible": True}]
+        self.assertEqual(self.slot(account, booked, self.paris(7, 6))[1], self.paris(8, 8))
+        self.assertEqual(self.slot(account, booked, self.paris(7, 6), kind="linkedin_invitation")[1], self.paris(7, 8))
+
+    def test_a_day_is_spread_over_the_window_and_never_planned_outside_it(self):
+        booked, account, times = {}, [{"id": "acct-a", "eligible": True}], []
+        for _ in range(25):
+            account_id, due = self.slot(account, booked, self.paris(7, 6))
+            allocator.book(booked, account_id, "linkedin_message", due, self.window)
+            times.append(due.astimezone(self.window.zone))
+        self.assertEqual((times[0], times[1], times[-1]), (self.paris(7, 8), self.paris(7, 8, 24), self.paris(7, 17, 36)))
+        # Planning in the afternoon uses what is left of today, then tomorrow; planning after hours starts tomorrow.
+        booked, times = {}, []
+        for _ in range(6):
+            account_id, due = self.slot(account, booked, self.paris(7, 16))
+            allocator.book(booked, account_id, "linkedin_message", due, self.window)
+            times.append(due.astimezone(self.window.zone))
+        self.assertEqual(times, [self.paris(7, 16), self.paris(7, 16, 24), self.paris(7, 16, 48), self.paris(7, 17, 12), self.paris(7, 17, 36), self.paris(8, 8)])
+        self.assertEqual(self.slot(account, {}, self.paris(7, 18))[1], self.paris(8, 8))
+
+    def test_a_limit_the_user_changed_applies_and_zero_stops_that_kind(self):
+        account = [{"id": "acct-a", "eligible": True}]
+        booked = {("acct-a", "email", "2026-12-07"): [25, self.paris(7, 17, 36)]}
+        more = dict(self.values, emails_per_day=40)
+        self.assertEqual(allocator.next_slot(account, "email", booked, more, self.window, self.paris(7, 6))[1].astimezone(self.window.zone).date().day, 7)
+        self.assertIsNone(allocator.next_slot(account, "email", {}, dict(self.values, emails_per_day=0), self.window, self.paris(7, 6)))
+
+
+class SettingsTests(KitTest):
+    def test_defaults_hold_until_the_user_changes_them_and_changes_survive_a_restart(self):
+        values = settings.load(self.db)
+        self.assertEqual((values["send_from"], values["send_until"], values["send_days"]), ("08:00", "18:00", "mon,tue,wed,thu,fri"))
+        self.assertEqual((values["emails_per_day"], values["linkedin_messages_per_day"], values["linkedin_invitations_per_day"], values["linkedin_inmails_per_month"]), (25, 25, 20, 50))
+        settings.change(self.db, {"linkedin_invitations_per_day": "15", "send_days": "Fri, mon"})
+        self.db.close()
+        self.db = connect(self.path)
+        values = settings.load(self.db)
+        self.assertEqual((values["linkedin_invitations_per_day"], values["send_days"], values["emails_per_day"]), (15, "mon,fri", 25))
+
+    def test_a_bad_value_is_refused_and_changes_nothing(self):
+        for bad in ({"timezone": "Paris"}, {"emails_per_day": "many"}, {"send_from": "8am"}, {"send_from": "19:00"}, {"send_days": "weekdays"}, {"inbox_limit": "5"},
+                    {"emails_per_day": "30", "sequence_steps": "0"}):
+            with self.assertRaises(settings.SettingsError):
+                settings.change(self.db, bad)
+        self.assertEqual(settings.load(self.db), dict(settings.DEFAULTS, timezone="UTC"))
+
+    def test_nothing_is_planned_or_sent_before_the_time_zone_is_known(self):
+        self.db.execute("delete from meta where key = 'setting.timezone'")
+        imported = registry.import_list(self.db, "l1", "a", [person(1, "a")], now=MONDAY)
+        with self.assertRaises(settings.SettingsError):
+            self.enroll(imported["list_id"])
+        with self.assertRaises(settings.SettingsError):
+            runner.run_due(self.db, self.gateway, "w1", now=MONDAY)
 
 
 class EnrollmentTests(KitTest):
@@ -199,7 +275,7 @@ class EnrollmentTests(KitTest):
         self.assertEqual(report["enrolled"], 3)
         self.assertEqual(runner.run_due(self.db, self.gateway, "w1", now=MONDAY + timedelta(hours=2))["sent"], 0)
         self.assertEqual(campaigns.approve(self.db, campaign_id), 3)
-        self.assertEqual(runner.run_due(self.db, self.gateway, "w1", now=MONDAY + timedelta(hours=2))["sent"], 3)
+        self.assertEqual(runner.run_due(self.db, self.gateway, "w1", now=MONDAY + timedelta(hours=6))["sent"], 3)
 
     def test_capacity_spreads_over_accounts_and_days_and_keeps_the_sender(self):
         imported = registry.import_list(self.db, "l1", "a", [person(i, "a") for i in range(1, 8)], now=MONDAY)
@@ -254,9 +330,19 @@ class RunnerTests(KitTest):
         self.assertEqual(runner.run_due(self.db, self.gateway, "w2", now=later + timedelta(minutes=11))["sent"], 1)
         self.assertEqual(self.gateway.sends, 1)
 
+    def test_nothing_leaves_outside_the_sending_window_and_it_goes_when_the_window_opens(self):
+        self.ready()
+        settings.change(self.db, {"timezone": "Europe/Paris"})
+        for closed in (datetime(2026, 12, 7, 19, 0, tzinfo=timezone.utc),      # Monday 20:00 in Paris
+                       datetime(2026, 12, 8, 6, 30, tzinfo=timezone.utc),      # Tuesday 07:30 in Paris
+                       datetime(2026, 12, 12, 10, 0, tzinfo=timezone.utc)):    # Saturday
+            summary = runner.run_due(self.db, self.gateway, "w1", now=closed)
+            self.assertEqual((summary["sent"], summary.get("outside_sending_window")), (0, True))
+        self.assertEqual(runner.run_due(self.db, self.gateway, "w1", now=datetime(2026, 12, 8, 7, 0, tzinfo=timezone.utc))["sent"], 1)
+
     def test_two_workers_never_process_the_same_action(self):
         self.ready(count=30)
-        later = MONDAY + timedelta(hours=2)
+        later = MONDAY + timedelta(hours=6)      # by then all thirty, spread over the morning, are due
         results = []
 
         def work(name):
@@ -325,6 +411,7 @@ class RecoveryTests(KitTest):
         for suffix in ("-wal", "-shm"):
             Path(str(self.path) + suffix).unlink(missing_ok=True)
         self.db = connect(self.path)
+        settings.change(self.db, {"timezone": "UTC"})
 
         again = registry.import_list(self.db, "l1", "a", records + [person(9, "a")], now=MONDAY + timedelta(days=1))
         self.assertEqual(again["counts"][registry.NEW], 4)       # locally they all look new

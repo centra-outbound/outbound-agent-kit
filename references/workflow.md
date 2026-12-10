@@ -12,10 +12,10 @@ from kit.gateway import Gateway
 db = connect(os.environ["OUTBOUND_DB"])
 gateway = Gateway()
 
-# Accounts the gateway says are usable, with the daily volume the user agreed to.
+# Accounts the gateway says are usable. The daily limit comes from the settings.
 listed = gateway.call("list_accounts")["data"]["accounts"]
 accounts = [
-    {"id": a["account_id"], "daily_capacity": 20, "eligible": a["status"] == "active" and a["usable_by_you"]}
+    {"id": a["account_id"], "eligible": a["status"] == "active" and a["usable_by_you"]}
     for a in listed if "linkedin" in a["capabilities"]
 ]
 
@@ -32,7 +32,9 @@ print(report)   # enrolled, excluded (with reasons), deferred_no_capacity
 
 Always pass `gateway=`. Without it, contact made from another machine or before a data loss is invisible.
 
-`daily_capacity` is a ceiling the user chooses, not a target. The gateway enforces its own hard limit per account regardless.
+The daily limit per account comes from the settings (`outbound.py settings`): 25 emails, 25 LinkedIn messages. To change it for every account, change the setting. Add `"daily_capacity": N` to one account only when the user wants a different limit for that account. Either way it is a ceiling, not a target, and the gateway enforces its own hard limit per account regardless.
+
+Each message gets a time inside the sending window (08:00 to 18:00 on weekdays, in the user's time zone, unless the settings say otherwise), spread across the day. Enrolling in the afternoon uses what is left of the day; enrolling after hours starts the next working day. `enroll` and `plan_followups` raise `SettingsError` until the time zone is set.
 
 For LinkedIn, `alias["value"]` is the stored profile identifier. The send tool needs the member ID; resolve it first with the free `linkedin.get_profile` tool and use the ID it returns.
 
@@ -46,11 +48,11 @@ def followup_for(person, previous):
     text = followup_drafts.get((person["id"], previous["step"] + 1))
     return {"text": text} if text else None      # None = no draft yet, nothing planned
 
-report = campaigns.plan_followups(db, campaign_id, accounts, followup_for, wait_days=4, max_steps=3)
+report = campaigns.plan_followups(db, campaign_id, accounts, followup_for)
 print(report)   # planned, completed, skipped (with reasons), deferred_no_capacity
 ```
 
-- `wait_days` is the gap between one message and the next; `max_steps` counts every message, the first included.
+- By default a follow-up is planned 4 working days after the previous message, and a person gets 3 messages in all, the first included. Both come from the settings; `wait_days=` and `max_steps=` override them for one call.
 - The follow-up goes out from the account that sent the first message. If that account has no room or is no longer usable, nothing is planned and the person is reported under `deferred_no_capacity`: a different account would open a second conversation.
 - On LinkedIn it is sent with `linkedin.reply` in the existing chat. By email it is sent with `email.send` as a reply in the thread; the subject defaults to `Re: ` plus the original unless you return one.
 - Planned follow-ups are not approved. Show them, then `approve --campaign NAME`.

@@ -4,9 +4,9 @@ Nothing here sends. It decides eligibility, reserves capacity and writes
 planned actions that still need approval.
 """
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 
-from . import allocator, registry
+from . import allocator, registry, settings
 from .db import new_id, now_iso, transaction
 from .gateway import GatewayUnavailable
 
@@ -61,11 +61,15 @@ def _gateway_history(gateway, people):
 def enroll(db, campaign_id, list_id, accounts, message_for, gateway=None, start=None, now=None):
     """Enrolls the eligible members of a list and plans their first message.
 
-    accounts:    [{"id", "daily_capacity", "eligible"}] from the gateway's list_accounts plus local limits
+    accounts:    [{"id", "eligible"}] from the gateway's list_accounts. The daily limit per account comes from
+                 the settings; add "daily_capacity" to an account only when the user set a different limit for it
     message_for: callable(person_row, alias) -> tool args, or None to skip (no draft yet)
     Returns counts and the reason each excluded person was left out.
     """
-    stamp = now_iso(now)
+    moment = now or datetime.now(timezone.utc)
+    stamp = now_iso(moment)
+    values = settings.load(db)
+    window = settings.Window(values)          # raises when the user's time zone is not set
     campaign = db.execute("select channel from campaigns where id = ?", (campaign_id,)).fetchone()
     channel = campaign["channel"]
     members = [dict(row) for row in db.execute(
@@ -108,18 +112,21 @@ def enroll(db, campaign_id, list_id, accounts, message_for, gateway=None, start=
                 remaining.append((person, alias))
         candidates = remaining
 
-    reserved = allocator.reservations(db)
-    first_day = allocator.parse_day(start or stamp)
+    not_before = moment
+    if start:
+        not_before = max(moment, datetime.combine(date.fromisoformat(start[:10]), window.opens, tzinfo=window.zone))
+    kind = allocator.kind_of(TOOL[channel])
+    booked = allocator.bookings(db, window, not_before)
     for person, alias in candidates:
         args = message_for(person, alias)
         if args is None:
             exclude("no_draft")
             continue
-        slot = allocator.earliest_slot(accounts, reserved, first_day)
+        slot = allocator.next_slot(accounts, kind, booked, values, window, not_before)
         if slot is None:
             report["deferred_no_capacity"] += 1
             continue
-        account_id, day = slot
+        account_id, due = slot
         with transaction(db):
             db.execute(
                 "insert into enrollments (campaign_id, person_id, state, account_id) values (?, ?, 'active', ?)",
@@ -127,9 +134,9 @@ def enroll(db, campaign_id, list_id, accounts, message_for, gateway=None, start=
             )
             db.execute(
                 "insert into actions (id, campaign_id, person_id, account_id, tool_id, args, due_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?)",
-                (new_id(), campaign_id, person["id"], account_id, TOOL[channel], json.dumps(args, sort_keys=True), f"{day.isoformat()}T09:00:00Z", stamp),
+                (new_id(), campaign_id, person["id"], account_id, TOOL[channel], json.dumps(args, sort_keys=True), now_iso(due), stamp),
             )
-        reserved[(account_id, day.isoformat())] = reserved.get((account_id, day.isoformat()), 0) + 1
+        allocator.book(booked, account_id, kind, due, window)
         report["enrolled"] += 1
     return report
 
@@ -153,14 +160,14 @@ def _followup_call(channel, previous, draft):
     return "email.send", args
 
 
-def plan_followups(db, campaign_id, accounts, message_for, wait_days=4, max_steps=3, now=None):
+def plan_followups(db, campaign_id, accounts, message_for, wait_days=None, max_steps=None, now=None):
     """Plans the next message for people who were sent one and have not replied.
 
-    accounts:    [{"id", "daily_capacity", "eligible"}], as for enroll
+    accounts:    [{"id", "eligible"}], as for enroll
     message_for: callable(person_row, previous) -> {"text": ..., "subject"?: ...}, or None to skip (no draft yet).
                  `previous` is {"step", "tool_id", "args", "sent_at"} of the last message sent.
-    wait_days:   days to leave between one message and the next
-    max_steps:   messages per person in total, the first one included
+    wait_days:   working days to leave between one message and the next (default: the setting, 4)
+    max_steps:   messages per person in total, the first one included (default: the setting, 3)
 
     A follow-up is a planned action like any other: it needs approval, it is
     sent from the same account in the same conversation, and a reply or an
@@ -170,12 +177,17 @@ def plan_followups(db, campaign_id, accounts, message_for, wait_days=4, max_step
     moment = now or datetime.now(timezone.utc)
     stamp = now_iso(moment)
     channel = db.execute("select channel from campaigns where id = ?", (campaign_id,)).fetchone()["channel"]
+    values = settings.load(db)
+    window = settings.Window(values)
+    wait_days = values["followup_wait_working_days"] if wait_days is None else wait_days
+    max_steps = values["sequence_steps"] if max_steps is None else max_steps
+    today = moment.astimezone(window.zone).date()
     report = {"planned": 0, "completed": 0, "skipped": {}, "deferred_no_capacity": 0}
 
     def skip(reason):
         report["skipped"][reason] = report["skipped"].get(reason, 0) + 1
 
-    reserved = allocator.reservations(db)
+    booked = allocator.bookings(db, window, moment)
     by_id = {account["id"]: account for account in accounts}
     enrolled = db.execute(
         "select e.person_id, e.account_id, p.display_name, p.company from enrollments e join persons p on p.id = e.person_id "
@@ -200,10 +212,10 @@ def plan_followups(db, campaign_id, accounts, message_for, wait_days=4, max_step
             skip("replied")
             continue
         sent_at = datetime.strptime(last["updated_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-        earliest = sent_at + timedelta(days=wait_days)
+        earliest = window.add_working_days(sent_at.astimezone(window.zone).date(), wait_days)
         if last["step"] >= max_steps:
             # The sequence is over. Leave time for a late reply before closing the enrollment.
-            if moment >= earliest:
+            if today >= earliest:
                 with transaction(db):
                     db.execute(
                         "update enrollments set state = 'completed', stop_reason = 'sequence_finished' "
@@ -218,19 +230,20 @@ def plan_followups(db, campaign_id, accounts, message_for, wait_days=4, max_step
             continue
         # The same account for the whole conversation, or not at all.
         account = by_id.get(row["account_id"])
-        first_day = max(earliest, moment).date()
-        slot = allocator.earliest_slot([account], reserved, first_day) if account else None
+        tool_id, args = call
+        kind = allocator.kind_of(tool_id)
+        not_before = max(moment, datetime.combine(earliest, window.opens, tzinfo=window.zone))
+        slot = allocator.next_slot([account], kind, booked, values, window, not_before) if account else None
         if slot is None:
             report["deferred_no_capacity"] += 1
             continue
-        account_id, day = slot
-        tool_id, args = call
+        account_id, due = slot
         with transaction(db):
             db.execute(
                 "insert into actions (id, campaign_id, person_id, step, account_id, tool_id, args, due_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (new_id(), campaign_id, person["id"], last["step"] + 1, account_id, tool_id, json.dumps(args, sort_keys=True), f"{day.isoformat()}T09:00:00Z", stamp),
+                (new_id(), campaign_id, person["id"], last["step"] + 1, account_id, tool_id, json.dumps(args, sort_keys=True), now_iso(due), stamp),
             )
-        reserved[(account_id, day.isoformat())] = reserved.get((account_id, day.isoformat()), 0) + 1
+        allocator.book(booked, account_id, kind, due, window)
         report["planned"] += 1
     return report
 

@@ -3,7 +3,8 @@
 Scripts an AI agent runs on its own machine to do supervised outbound through the gateway: one prospect registry across every list and campaign, no double contact, planned sends across connected accounts, replies that stop a campaign, and meeting availability.
 
 - Python 3.10 or later, standard library only. State lives in one SQLite file.
-- `SKILL.md` is the entry point for an agent. `references/workflow.md` shows enrollment.
+- `SKILL.md` is the entry point for an agent: rules, default limits and the workflow. `references/workflow.md` shows enrollment.
+- `skills/outbound-copywriting/` is a second skill: how to write the messages, by type of message, with a guide for writing to French prospects.
 - Tests: `python3 -m unittest discover -s tests`
 
 ## Install
@@ -16,6 +17,7 @@ Tested against a stand-in for the gateway (`tests/`). It has not yet run a super
 
 ## Versions
 
+- **0.3.0**: default sending window and daily limits, kept in `settings` and enforced by the scripts (a limit per kind of action, sends spread over the day, nothing sent outside the window); follow-up gaps counted in working days; the copywriting skill. The user's time zone must be set before anything is planned. No schema change.
 - **0.2.0**: follow-up steps (`campaigns.plan_followups`), online-meeting links and event updates in the booking workflow. Database schema version 2; a version 1 database is upgraded in place the first time it is opened.
 - **0.1.0**: registry, enrollment, approval, sending, reconciliation, replies, availability.
 

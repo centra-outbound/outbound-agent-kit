@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from kit import availability, campaigns, inbox, registry, runner  # noqa: E402
+from kit import availability, campaigns, inbox, registry, runner, settings  # noqa: E402
 from kit.db import connect  # noqa: E402
 from kit.gateway import GatewayUnavailable  # noqa: E402
 
@@ -47,6 +47,7 @@ class ReplyTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.db = connect(Path(self.folder.name) / "outbound.db")
+        settings.change(self.db, {"timezone": "UTC"})
         self.gateway = Gateway()
 
     def tearDown(self):

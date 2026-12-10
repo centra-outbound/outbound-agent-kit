@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from kit import campaigns, inbox, registry, runner  # noqa: E402
+from kit import campaigns, inbox, registry, runner, settings  # noqa: E402
 from kit.db import SCHEMA_VERSION, connect  # noqa: E402
 
 MONDAY = datetime(2026, 12, 7, 8, 0, tzinfo=timezone.utc)
@@ -60,6 +60,7 @@ class FollowupTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.db = connect(Path(self.folder.name) / "outbound.db")
+        settings.change(self.db, {"timezone": "UTC"})
         self.gateway = Gateway()
 
     def tearDown(self):
@@ -89,8 +90,8 @@ class FollowupTests(unittest.TestCase):
         campaign_id = self.started()
         self.assertEqual(self.plan(campaign_id)["planned"], 2)
         planned = self.db.execute("select * from actions where step = 2 order by person_id").fetchall()
-        # Four days after Monday is Friday; same sender; not approved yet.
-        self.assertEqual({row["due_at"] for row in planned}, {"2026-12-11T09:00:00Z"})
+        # Four working days after Monday is Friday; same sender; not approved yet.
+        self.assertEqual({row["due_at"] for row in planned}, {"2026-12-11T08:00:00Z", "2026-12-11T08:12:00Z"})
         self.assertEqual({(row["account_id"], row["approved"], row["tool_id"]) for row in planned}, {("acct-a", 0, "linkedin.reply")})
 
         friday = datetime(2026, 12, 11, 10, 0, tzinfo=timezone.utc)
@@ -157,7 +158,7 @@ class FollowupTests(unittest.TestCase):
         soon = campaigns.plan_followups(self.db, campaign_id, ACCOUNTS, followup, max_steps=2, now=datetime(2026, 12, 12, 10, 0, tzinfo=timezone.utc))
         self.assertEqual((soon["planned"], soon["completed"]), (0, 0))
         self.assertEqual(registry.classify_person(self.db, person_id), registry.ACTIVE)
-        later = campaigns.plan_followups(self.db, campaign_id, ACCOUNTS, followup, max_steps=2, now=datetime(2026, 12, 16, 10, 0, tzinfo=timezone.utc))
+        later = campaigns.plan_followups(self.db, campaign_id, ACCOUNTS, followup, max_steps=2, now=datetime(2026, 12, 17, 10, 0, tzinfo=timezone.utc))
         self.assertEqual((later["planned"], later["completed"]), (0, 1))
         self.assertEqual(registry.classify_person(self.db, person_id), registry.CONTACTED)
         self.assertEqual(len(self.gateway.calls), 2)

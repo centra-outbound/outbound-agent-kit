@@ -4,12 +4,13 @@ Guarantees:
   - an action is claimed inside one transaction, so two workers never process the same one;
   - the action id is the gateway idempotency key, so a repeat can never send twice;
   - conditions are checked again just before sending;
+  - nothing is sent outside the sending window (days and hours in the user's time zone);
   - an unconfirmed send is recorded as contact and is never resent.
 """
 import json
 from datetime import datetime, timedelta, timezone
 
-from . import identity, registry
+from . import identity, registry, settings
 from .db import now_iso, transaction
 from .gateway import GatewayUnavailable
 
@@ -64,6 +65,9 @@ def run_due(db, gateway, worker, now=None, limit=50):
     """Processes up to `limit` due actions. Returns a count per outcome."""
     now = now or datetime.now(timezone.utc)
     summary = {"sent": 0, "failed": 0, "unknown": 0, "cancelled": 0, "retry_later": 0, "deferred": 0}
+    if not settings.Window(settings.load(db)).is_open(now):
+        # Whatever is due waits for the window to open again; nothing is lost.
+        return dict(summary, outside_sending_window=True)
     for _ in range(limit):
         action = _claim(db, worker, now)
         if not action:
