@@ -114,11 +114,13 @@ class FollowupTests(unittest.TestCase):
         settings.change(self.db, {"timezone": "Europe/Paris"})
         self.assertEqual(self.plan(campaign_id)["planned"], 2)
         listed = campaigns.drafts(self.db, campaign_id)
-        self.assertEqual([(d["person"], d["step"], d["channel"], d["account_id"], d["send_at"], d["approved"], d["subject"]) for d in listed], [
-            ("Recruteur 1", 2, "Email", "acct-a", "Fri 11 Dec 08:00", 0, "Re: Bonjour"),
-            ("Recruteur 2", 2, "Email", "acct-a", "Fri 11 Dec 08:12", 0, "Re: Bonjour"),
+        # Which of the two people goes first is not fixed; the order by send time is.
+        self.assertEqual([(d["step"], d["channel"], d["account_id"], d["send_at"], d["approved"], d["subject"]) for d in listed], [
+            (2, "Email", "acct-a", "Fri 11 Dec 08:00", 0, "Re: Bonjour"),
+            (2, "Email", "acct-a", "Fri 11 Dec 08:12", 0, "Re: Bonjour"),
         ])
-        self.assertTrue(listed[0]["text"].startswith("Relance 2"))
+        self.assertEqual({d["person"] for d in listed}, {"Recruteur 1", "Recruteur 2"})
+        self.assertTrue(all(d["text"] == f"Relance 2 pour {d['person']}" for d in listed))
         campaigns.approve(self.db, campaign_id)
         self.assertEqual({d["approved"] for d in campaigns.drafts(self.db, campaign_id)}, {1})
 
