@@ -109,6 +109,19 @@ class FollowupTests(unittest.TestCase):
         self.assertTrue(sent["args"]["text"].startswith("Relance 2"))
         self.assertNotEqual(sent["idempotency_key"], first["idempotency_key"])
 
+    def test_drafts_lists_what_is_waiting_in_sending_order_with_local_times(self):
+        campaign_id = self.started(channel="email", count=2)
+        settings.change(self.db, {"timezone": "Europe/Paris"})
+        self.assertEqual(self.plan(campaign_id)["planned"], 2)
+        listed = campaigns.drafts(self.db, campaign_id)
+        self.assertEqual([(d["person"], d["step"], d["channel"], d["account_id"], d["send_at"], d["approved"], d["subject"]) for d in listed], [
+            ("Recruteur 1", 2, "Email", "acct-a", "Fri 11 Dec 08:00", 0, "Re: Bonjour"),
+            ("Recruteur 2", 2, "Email", "acct-a", "Fri 11 Dec 08:12", 0, "Re: Bonjour"),
+        ])
+        self.assertTrue(listed[0]["text"].startswith("Relance 2"))
+        campaigns.approve(self.db, campaign_id)
+        self.assertEqual({d["approved"] for d in campaigns.drafts(self.db, campaign_id)}, {1})
+
     def test_planning_twice_never_queues_two_messages_for_one_person(self):
         campaign_id = self.started()
         self.assertEqual(self.plan(campaign_id)["planned"], 2)

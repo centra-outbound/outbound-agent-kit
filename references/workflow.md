@@ -12,11 +12,13 @@ from kit.gateway import Gateway
 db = connect(os.environ["OUTBOUND_DB"])
 gateway = Gateway()
 
-# Accounts the gateway says are usable. The daily limit comes from the settings.
+# The accounts the user chose for this campaign, out of those the gateway says are usable.
+# The daily limit comes from the settings.
+chosen = {"..."}   # account IDs the user named when you asked; never your own pick
 listed = gateway.call("list_accounts")["data"]["accounts"]
 accounts = [
     {"id": a["account_id"], "eligible": a["status"] == "active" and a["usable_by_you"]}
-    for a in listed if "linkedin" in a["capabilities"]
+    for a in listed if a["account_id"] in chosen and "linkedin" in a["capabilities"]
 ]
 
 drafts = {}   # person id -> text you wrote, grounded in real facts about that person
@@ -55,5 +57,6 @@ print(report)   # planned, completed, skipped (with reasons), deferred_no_capaci
 - By default a follow-up is planned 4 working days after the previous message, and a person gets 3 messages in all, the first included. Both come from the settings; `wait_days=` and `max_steps=` override them for one call.
 - The follow-up goes out from the account that sent the first message. If that account has no room or is no longer usable, nothing is planned and the person is reported under `deferred_no_capacity`: a different account would open a second conversation.
 - On LinkedIn it is sent with `linkedin.reply` in the existing chat. By email it is sent with `email.send` as a reply in the thread; the subject defaults to `Re: ` plus the original unless you return one.
-- Planned follow-ups are not approved. Show them, then `approve --campaign NAME`.
+- Pass the same accounts the user chose for the campaign.
+- Planned follow-ups are not approved. Show them (`drafts --campaign NAME`), then `approve --campaign NAME`.
 - `skipped` reasons: `previous_not_confirmed` (the last send failed or its outcome is unknown: a person decides), `replied`, `suppressed`, `no_draft`.

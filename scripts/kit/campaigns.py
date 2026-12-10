@@ -270,6 +270,31 @@ def approve(db, campaign_id, now=None):
         return cursor.rowcount
 
 
+def drafts(db, campaign_id):
+    """What is planned and not sent yet for a campaign, in the order it will go out: the text to show the user.
+
+    Times are in the user's time zone. `approved` is 0 until the user has agreed.
+    """
+    window = settings.Window(settings.load(db))
+    rows = db.execute(
+        "select a.step, a.tool_id, a.account_id, a.args, a.due_at, a.approved, p.display_name, p.company from actions a "
+        "join persons p on p.id = a.person_id where a.campaign_id = ? and a.status = 'planned' order by a.due_at, a.id", (campaign_id,))
+    listed = []
+    for row in rows:
+        args = json.loads(row["args"])
+        due = datetime.strptime(row["due_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).astimezone(window.zone)
+        entry = {
+            "person": row["display_name"], "company": row["company"], "step": row["step"],
+            "channel": {"email": "Email", "linkedin_message": "LinkedIn message", "linkedin_invitation": "LinkedIn invitation"}[allocator.kind_of(row["tool_id"])],
+            "account_id": row["account_id"], "send_at": due.strftime("%a %d %b %H:%M"), "approved": row["approved"],
+            "text": args.get("text") or args.get("message") or "",
+        }
+        if args.get("subject"):
+            entry["subject"] = args["subject"]
+        listed.append(entry)
+    return listed
+
+
 def reconcile(db, gateway, now=None):
     """Rebuilds 'already contacted' from gateway receipts, for people this database has no record of contacting.
 

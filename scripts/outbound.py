@@ -4,6 +4,7 @@
   outbound.py import   --list NAME --source PROVIDER --file records.json
   outbound.py reviews
   outbound.py suppress --person ID --reason TEXT
+  outbound.py drafts   --campaign NAME     what is planned and not sent yet, to show the user
   outbound.py approve  --campaign NAME
   outbound.py run      [--worker ID]
   outbound.py reconcile
@@ -42,6 +43,8 @@ def main(argv=None):
     block = commands.add_parser("suppress")
     block.add_argument("--person", required=True)
     block.add_argument("--reason", default="opt-out")
+    show = commands.add_parser("drafts")
+    show.add_argument("--campaign", required=True)
     ok = commands.add_parser("approve")
     ok.add_argument("--campaign", required=True)
     run = commands.add_parser("run")
@@ -73,6 +76,9 @@ def _dispatch(db, args):
     elif args.command == "suppress":
         registry.suppress(db, args.person, args.reason)
         result = {"suppressed": args.person}
+    elif args.command == "drafts":
+        row = db.execute("select id from campaigns where name = ?", (args.campaign,)).fetchone()
+        result = campaigns.drafts(db, row["id"]) if row else []
     elif args.command == "approve":
         row = db.execute("select id from campaigns where name = ?", (args.campaign,)).fetchone()
         result = {"approved": campaigns.approve(db, row["id"]) if row else 0}

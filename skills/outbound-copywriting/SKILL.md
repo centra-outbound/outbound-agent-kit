@@ -62,6 +62,30 @@ Each message must stand on its own: someone who reads only the third should unde
 
 A worked example of this sequence, in French, is in `references/french.md`.
 
+## Showing a sequence
+
+Whenever you show a sequence to the user, to propose it or to get it approved, lay it out the same way, in this order.
+
+**1. A title and a table**, one row per message, in sending order:
+
+**A three-step sequence, written for each contact.**
+
+| Day | Step | Message |
+|---|---|---|
+| Day 1 | Email | Subject: Timing en recrutement. Camille, je sais à quel point le timing est important dans le recrutement. |
+| Day 5 | Email follow-up | Ok Camille, je ne t'ai pas expliqué le principe. |
+| Day 9 | Email follow-up | Ok, je n'ai pas fait mouche, Camille. |
+
+- **Day** counts working days from the first send, which is Day 1: with the default gap of four working days, the steps fall on Day 1, Day 5 and Day 9. Once the sends are planned, use the real dates instead ("Mon 14 Dec").
+- **Step** is the channel and kind: LinkedIn invitation, LinkedIn message, Email, Email follow-up.
+- **Message** is the opening of the message as it will be sent to one real contact from the list, with their name and details filled in, and the subject first for an email. One or two lines; the table is the overview.
+
+**2. The full text of every message**, under the table, in the same order, for that same contact. The user approves exact words, so never show the table alone.
+
+**3. One closing line** saying who sends and when, for example: "Sends from Marie's LinkedIn and marie@… to 42 contacts, weekdays 08:00 to 18:00, when you say go."
+
+If the messages differ from one contact to the next beyond the name, say what changes and show two or three contacts. Show only steps that will really run: do not add a channel the campaign does not use.
+
 ## Tone by audience
 
 Ask the user who the campaign is for, and choose one register for the whole campaign.
@@ -85,4 +109,4 @@ Short and human is the rule for both. Formal does not mean long.
 - Any placeholder left? Any line from "What to cut on sight"?
 - For French: one form of address throughout, and the typography checked.
 
-Then show the drafts to the user. Nothing is sent before they approve.
+Then show the sequence to the user as described under "Showing a sequence". Nothing is sent before they approve.
